@@ -1,0 +1,25 @@
+<?xml version="1.0" ?>
+<rvx>
+  <imp_class_list>
+    <imp_class>
+      <name>nangate45</name>
+      <display_name>Nangate 45nm</display_name>
+      <type>pdk</type>
+      <access>public</access>
+      <pdk_info>
+        <liberty>lib/NangateOpenCellLibrary_typical.lib</liberty>
+        <techmap>cells_latch.v</techmap>
+        <tie_high>LOGIC1_X1 Z</tie_high>
+        <tie_low>LOGIC0_X1 Z</tie_low>
+        <driving_cell>BUF_X1</driving_cell>
+        <output_load_ff>3.898</output_load_ff>
+        <!-- memories by CACTI 7.0 (memory_power.py): a node of 22 to 180 nm, here 45nm;
+             the transistors of its cells and periphery: itrs-hp, itrs-lstp or itrs-lop -->
+        <cacti_technology_nm>45</cacti_technology_nm>
+        <cacti_cell_type>itrs-hp</cacti_cell_type>
+        <!-- physical-only and scan cells: this flow has neither layout nor DFT -->
+        <dont_use>TAPCELL_X1 FILLCELL_* ANTENNA_X1 SDFF* CLKGATETST_* TBUF_* TINV_* TLAT_*</dont_use>
+      </pdk_info>
+    </imp_class>
+  </imp_class_list>
+</rvx>
