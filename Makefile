@@ -10,9 +10,11 @@ include ./rvx_init.mh
 
 TOOL_DIR?=${CHIP_GAUGE_HOME}/tool
 PDK_DIR?=${CHIP_GAUGE_HOME}/pdk
+# xarvis that shares its tools/PDKs (setup_tool, setup_pdk): ../.. unless 'make setup_path XARVIS_DIR=<dir>'
+XARVIS_DIR?=$(abspath ${CURDIR}/../..)
 
 help:
-	@echo "install: install (= install_tool tool_config)"
+	@echo "install: install (= setup_tool setup_pdk install_missing_tool tool_config)"
 	@echo "setup  : setup_dev_env setup_path setup_tool setup_pdk setup_python check_python"
 	@echo "tool   : install_tool check_tool TOOL_LIST=\"${TOOL_LIST}\""
 	@echo "         install_<tool> check_<tool> (${TOOL_LIST}), check_dc, check_pt"
@@ -33,14 +35,13 @@ else
 	${PYTHON3_CMD} ${RVX_UTIL_HOME}/configure_template.py -i ./rvx_setup.sh.template -o ./rvx_setup.sh -c CURDIR=$(CURDIR)
 endif
 
-# e.g. make setup_path TOOL_DIR=/opt/chip-gauge/tool PDK_DIR=/data/pdk
+# e.g. make setup_path TOOL_DIR=/opt/chip-gauge/tool PDK_DIR=/data/pdk XARVIS_DIR=~/xarvis
 setup_path:
-	${PYTHON3_CMD} ${RVX_UTIL_HOME}/configure_template.py -i ./rvx_config_path.mh.template -o ./rvx_config_path.mh -c "TOOL_DIR=$(abspath ${TOOL_DIR})" "PDK_DIR=$(abspath ${PDK_DIR})"
+	${PYTHON3_CMD} ${RVX_UTIL_HOME}/configure_template.py -i ./rvx_config_path.mh.template -o ./rvx_config_path.mh -c "TOOL_DIR=$(abspath ${TOOL_DIR})" "PDK_DIR=$(abspath ${PDK_DIR})" "XARVIS_DIR=$(abspath ${XARVIS_DIR})"
 	@cat ./rvx_config_path.mh
 
-# if ../.. is xarvis (has share_<name>), let it share its tools/PDKs with this project:
+# if XARVIS_DIR is xarvis (has share_<name>), let it share its tools/PDKs with this project:
 # it runs 'make setup_path TOOL_DIR=...' or 'PDK_DIR=...' here
-XARVIS_DIR?=$(abspath ${CURDIR}/../..)
 
 # $(call share_from_xarvis,<name>,<NAME>_SHARE_DIR,<NAME>_DIR)
 define share_from_xarvis
@@ -59,12 +60,12 @@ setup_pdk:
 	$(call share_from_xarvis,pdk,PDK_SHARE_DIR,PDK_DIR)
 
 # the open-source tools and the tool config; python (setup_python) is set up before, and the PDKs
-# (install_pdk or copy_pdk) after
+# (install_pdk or copy_pdk) after. setup_tool and setup_pdk first take the directories xarvis shares, if any.
 
 preinstall:
 
-install:
-	@${MAKE} --no-print-directory install_tool
+install: setup_tool setup_pdk
+	@${MAKE} --no-print-directory install_missing_tool
 	@${MAKE} --no-print-directory tool_config
 	@echo "[INFO] installed: get PDKs with 'make install_pdk' or 'make copy_pdk', and edit .chip_gauge_tool_config to use dc or pt"
 
@@ -83,7 +84,17 @@ install_tool: $(addprefix install_,${TOOL_LIST})
 
 check_tool: $(addprefix check_,${TOOL_LIST})
 
-.PHONY: install_tool check_tool
+# only the tools that check_<tool> does not find, e.g. in a TOOL_DIR shared by xarvis that another project has filled
+install_missing_tool:
+	@for t in ${TOOL_LIST}; do \
+	  if ${MAKE} --no-print-directory check_$$t >/dev/null 2>&1; then \
+	    echo "$$t is installed already in ${TOOL_DIR}"; \
+	  else \
+	    ${MAKE} --no-print-directory install_$$t || exit 1; \
+	  fi; \
+	done
+
+.PHONY: install_tool check_tool install_missing_tool
 
 ## micromamba (shared by the open-source tools) ##
 

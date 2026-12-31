@@ -30,11 +30,14 @@ SYN_KEEP_LIST ?= app_finished
 # e.g. SYN_OPTION=--flatten
 SYN_OPTION ?=
 
+# TOOL_DIR and PDK_DIR of chip-gauge (make setup_path, or the directories xarvis shares)
+-include ${CHIP_GAUGE_HOME}/rvx_config_path.mh
+TOOL_DIR ?= ${CHIP_GAUGE_HOME}/tool
 PDK_DIR ?= ${CHIP_GAUGE_HOME}/pdk
-YOSYS_CMD ?= ${CHIP_GAUGE_HOME}/tool/env/bin/yosys
-STA_CMD ?= ${CHIP_GAUGE_HOME}/tool/env/bin/sta
+YOSYS_CMD ?= ${TOOL_DIR}/env/bin/yosys
+STA_CMD ?= ${TOOL_DIR}/env/bin/sta
 # the energy of the memories
-CACTI_CMD ?= ${CHIP_GAUGE_HOME}/tool/env/bin/cacti
+CACTI_CMD ?= ${TOOL_DIR}/env/bin/cacti
 # SYN_TOOL (yosys, dc), STA_TOOL (opensta, pt), DC_CMD (dc_path) and PT_CMD (pt_path) from ${CHIP_GAUGE_HOME}/.chip_gauge_tool_config
 # only: override, so that a variable given to make does not choose another tool
 TOOL_CONFIG_FILE = ${CHIP_GAUGE_HOME}/.chip_gauge_tool_config

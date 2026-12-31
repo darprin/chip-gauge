@@ -8,7 +8,7 @@
 
 Installed automatically with RVX. The commands below are for a tool or a library to add or check.
 
-`make setup_path TOOL_DIR=<dir> PDK_DIR=<dir>` writes `rvx_config_path.mh` to put the tools and libraries somewhere else (default `./tool` and `./pdk`). `make setup_tool` and `make setup_pdk` instead let xarvis (`../..`, or `XARVIS_DIR=<dir>`) share its own: they run its `share_tool` or `share_pdk`, which calls `setup_path` here, and do nothing if it has no such target.
+`make setup_path TOOL_DIR=<dir> PDK_DIR=<dir>` writes `rvx_config_path.mh` to put the tools and libraries somewhere else (default `./tool` and `./pdk`); the imp directories read it too. `make setup_tool` and `make setup_pdk` instead let xarvis (`../..`, or `XARVIS_DIR` that `make setup_path XARVIS_DIR=<dir>` keeps) share its own: they run its `share_tool` or `share_pdk`, which calls `setup_path` here, and do nothing if it has no such target. `make install` runs both first, so the tools go to the directory xarvis shares; it installs only the tools that `check_<tool>` does not find there (`install_missing_tool`), so the next project uses those of the first as they are, while `make install_tool` installs all of them again.
 
 ### Tools
 

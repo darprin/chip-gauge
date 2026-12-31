@@ -1,6 +1,6 @@
 <?xml version="1.0" ?>
 <version_info>
   <gauge.url>git@ssh.bitbucket.org:kyuseung_han/chip-gauge.git</gauge.url>
-  <gauge.commit>899fca3</gauge.commit>
-  <gauge.date>2026-12-31-14-49</gauge.date>
+  <gauge.commit>7fb94ae</gauge.commit>
+  <gauge.date>2026-12-31-15-05</gauge.date>
 </version_info>
