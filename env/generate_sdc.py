@@ -9,7 +9,7 @@ from xml.etree.ElementTree import *
 JTAG_CLK_PORT = 'pjtag_rtck'
 JTAG_CLK_HZ = 10*1000*1000
 
-# values of the chips made before (28nm to 130nm), for what an ideal clock lacks: jitter and skew, and the slope of its edge
+# values of the chips made before, for what an ideal clock lacks: jitter and skew, and the slope of its edge
 SETUP_UNCERTAINTY = 0.03  # of the period
 CLOCK_TRANSITION_NS = 0.15
 
