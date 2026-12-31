@@ -96,7 +96,7 @@ make syn                                      # the RTL
 make nangate45
 cd imp_nangate45_<date>
 make copy_rtl                                 # RTL that the platform uses -> imp_result/syn/rtl, and its testbench -> imp_result/sim
-make syn_gate                                 # netlist, area (logic + memories), timing -> imp_result/syn
+make syn_gate                                 # netlist, area (logic + memories), buffers of large fanouts, timing -> imp_result/syn
 make <app> BUILD_MODE=release                 # gate-level simulation
 make <app>.power BUILD_MODE=release           # gate-level simulation and power -> power_result/app.<app>
 make <app>.power_init BUILD_MODE=release      # the same, but from the reset -> power_result/app.<app>.init
@@ -123,13 +123,13 @@ make <app>.analyze_power                      # only the analysis again, with th
 
 `make syn_gate` reads only the copy in `imp_result/syn/rtl` (`source_list.txt` says where each file is from), so later changes of the RTL do not get into it: run `make copy_rtl` again for them, which replaces the whole copy and the clock definition (`*.sdc`). Without a copy, `make syn_gate` makes one first. The testbench is made anew with it (`sim_rtl` of the platform is not needed). The applications are not copied.
 
-#### Power by a JSON file
+#### PPA settings by a JSON file
 
-A JSON file says which application to measure and how. There may be many of them in the imp directory, e.g. one per application or period. `make power_config` opens a window that writes them (PySide6: `make install_gui` of RVX); they can be written by hand too.
+A JSON file says how to synthesize, which application to measure and how to report it: one file for `make syn_gate` and `make power`, so that a power is that of the netlist it asks for. There may be many of them in the imp directory, e.g. one per application or period. `make ppa_config` opens a window that writes them (PySide6: `make install_gui` of RVX); they can be written by hand too.
 
 ```sh
-make power_config JSON=boot.json    # write or change boot.json (default: power_config.json)
-make syn_gate JSON=boot.json        # needed again only if "flatten" or "period_percent" changes, or "top" of a flattened netlist
+make ppa_config JSON=boot.json      # write or change boot.json (default: ppa_config.json)
+make syn_gate JSON=boot.json        # needed again only if "flatten", "period_percent", "max_fanout" or "buffer_cell" changes, or "top" of a flattened netlist
 make power JSON=boot.json           # simulation and power -> power_result/boot
 make analyze_power JSON=boot.json   # only the analysis again
 make clean_power JSON=boot.json     # remove power_result/boot
@@ -143,6 +143,8 @@ make all JSON=boot.json             # clean_power, syn_gate and power
 | `app` | (required) | application |
 | `flatten` | `false` | synthesize without the hierarchy: closer to a real chip, but only `top` can be measured apart |
 | `period_percent` | 100 | clock period to synthesize for, in % of the real one: below 100 leaves room for the wires (the chips made before used 60). The timing is still judged at the real period |
+| `max_fanout` | 16 | a net of more inputs gets a balanced tree of buffers (`fanout.rpt`); 0: none. See [What the numbers mean](#what-the-numbers-mean) |
+| `buffer_cell` | `""` | buffer of those trees; empty: the smallest buffer of the PDK that drives `max_fanout` inputs of the typical capacitance |
 | `build_mode` | `release` | `release` or `debug` |
 | `start` | `app_start` | `app_start`, `time_0` (including the reset), or a signal that becomes 1, e.g. `TOP.i_dut.start` |
 | `start_delay_ns` | 0 | time to skip after the start |
@@ -189,8 +191,8 @@ They are in `env`.
 | `power_sim.tcl` | records the switching activity in Xcelium, and the pins of the SDRAM models (`sdram.vcd`) |
 | `synthesize_rtl.py` | RTL to a netlist with Yosys or Design Compiler (`-tool dc`), and the simulation models of its cells |
 | `analyze_power.py` | timing (`-op timing`) and power with the activity of a simulation (`-op power`) with OpenSTA or PrimeTime (`-tool pt`) |
-| `run_power_config_gui.py` | window of `make power_config` |
-| `power_config.py` | runs `make power` as the JSON file says |
+| `run_ppa_config_gui.py` | window of `make ppa_config` |
+| `ppa_config.py` | runs `make syn_gate` (its options) and `make power` as the JSON file says |
 | `generate_cell_model.py` | Verilog models of standard cells from Liberty |
 | `generate_memory_model.py` | Liberty (ideal: no area, power or delay) and Verilog model of each memory macro |
 | `memory_power.py` | area and power of the memories by CACTI: the power is their reads and writes in the simulation, times the energy of an access |
@@ -203,7 +205,7 @@ They are in `env`.
 ### What the numbers mean
 
 - Only `<PLATFORM>_RTL` is measured. The system RAM, the PLLs and the pads are outside of it, so they are **not** in the area or the power.
-- There is no layout: no wire load, no clock tree, no buffered reset. The power to drive the clock pins is missing too (only the power inside the flip-flops is counted). The timing is the setup check with ideal clocks, less an uncertainty of 3% of the period. Resets are not timed (`set_case_analysis` in the `*.sdc`), and the ports have no input or output delay, so the paths from and to them are not checked.
+- There is no layout: no wire load, no clock tree, no sizing of the drivers. Neither Yosys nor ABC buffers a net of a large fanout (ABC sees a net into flip-flops as one output, so a reset or an enable of a FIFO may drive thousands of them from one gate, and its delay is that of the extrapolated tables of the cell): after the mapping, a net of more than `max_fanout` inputs (default 16, also in `make syn_gate` without `JSON`) gets a balanced tree of buffers, counted as if the hierarchy were flattened. The clock nets and the tie cells are left as they are. `fanout.rpt` lists the nets, and the buffers are in the area and the power. The power to drive the clock pins is missing too (only the power inside the flip-flops is counted). The timing is the setup check with ideal clocks, less an uncertainty of 3% of the period. Resets are not timed (`set_case_analysis` in the `*.sdc`), and the ports have no input or output delay, so the paths from and to them are not checked.
 - Memories (caches, `SYN_MEMORY_MODULE_LIST`) are macros with no area, no power and no delay to the synthesis and the analysis tool, so its numbers are those of the logic only. `memory.rpt` lists them. A memory below 64 bytes is no macro: it is synthesized into flip-flops, as a register file, and is in the area and the power of the logic (`memory.rpt` lists it apart). The area of the macros, by CACTI, is added in `memory.rpt` (printed by `make syn_gate` and `make report`): per memory, times its instances, and logic + memories. Their power is added after, in its own table of `power.rpt`:
   - Reads and writes of each memory instance are counted from the activity of its `clk`, `renable` and `wenable` pins: the clock period is 4 x duty / density of `clk` (a gated clock stays low), and the reads are the duty of `renable` x the duration / that period, the writes likewise. On a test design they were exactly those counted in the simulation, with OpenSTA and PrimeTime, from a VCD and a SAIF.
   - The energy of a read and of a write, and the leakage, are those of CACTI 7.0 for a RAM of the depth and width of the memory (one read-write port if it has a single index, else a read port and a write port), at `<cacti_technology_nm>` and `<cacti_cell_type>` of `<pdk_info>`. A node below 22 nm is taken as 22 nm. A memory for which CACTI finds no organization is modeled deeper, and the table says how deep. CACTI runs once per memory, kept in `imp_result/syn/cacti`.

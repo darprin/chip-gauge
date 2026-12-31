@@ -1,11 +1,11 @@
-"""GUI that writes the JSON file of "make power", see power_config.py."""
+"""GUI that writes the JSON file of "make syn_gate" and "make power", see ppa_config.py."""
 
 import argparse
 import re
 import sys
 from pathlib import Path
 
-import power_config
+import ppa_config
 
 try:
   from PySide6 import QtCore, QtWidgets
@@ -14,7 +14,7 @@ except ImportError:
   sys.exit(1)
 
 START_LIST = ('application start', 'time 0, including the reset', 'signal becomes 1')
-FILE_FILTER = 'Power settings (*.json)'
+FILE_FILTER = 'PPA settings (*.json)'
 END_LIST = ('application end', 'signal becomes 1')
 
 
@@ -23,7 +23,7 @@ def read_module_list(syn_info: str) -> list:
   if not syn_info:
     return []
   info_file = Path(syn_info)
-  module_list = power_config.load(info_file)['module'] if info_file.is_file() else []
+  module_list = ppa_config.load(info_file)['module'] if info_file.is_file() else []
   if not module_list:
     for file in (info_file.parent / 'rtl' / 'src').glob('*'):
       module_list += re.findall(r'^\s*module\s+(\w+)', file.read_text(errors='ignore'), re.M)
@@ -37,7 +37,7 @@ def to_number(text: str):
     try:
       return float(text)
     except ValueError:
-      return text  # refused by power_config.check
+      return text  # refused by ppa_config.check
 
 
 class PowerConfigGui(QtWidgets.QMainWindow):
@@ -75,12 +75,14 @@ class PowerConfigGui(QtWidgets.QMainWindow):
     self.flatten_check.setToolTip('flatten')
     form.addRow(self.flatten_check)
     self.period_edit = self.add_line(form, 'Target clock period (%)', '100', 'period_percent: synthesize for a shorter period than the real one, to leave room for the wires')
+    self.fanout_edit = self.add_line(form, 'Largest fanout', '16', 'max_fanout: a net of more inputs gets a tree of buffers; 0 for none')
+    self.buffer_edit = self.add_line(form, 'Buffer cell', 'the smallest that drives the largest fanout', 'buffer_cell: buffer of the trees')
     layout.addWidget(box)
 
     box = QtWidgets.QGroupBox('Simulation (a change needs "make power")')
     form = QtWidgets.QFormLayout(box)
     self.app_combo = self.add_combo(form, 'Application', self.app_list)
-    self.mode_combo = self.add_combo(form, 'Build mode', power_config.BUILD_MODE_LIST)
+    self.mode_combo = self.add_combo(form, 'Build mode', ppa_config.BUILD_MODE_LIST)
     self.start_combo = self.add_combo(form, 'Start', START_LIST)
     self.start_edit = self.add_line(form, 'Start signal', 'e.g. <PLATFORM>_SIM.i_platform.i_rtl.<signal>', 'start')
     self.delay_edit = self.add_line(form, 'Delay after the start (ns)', '0', 'start_delay_ns')
@@ -127,18 +129,20 @@ class PowerConfigGui(QtWidgets.QMainWindow):
     combo.setCurrentText(text)
 
   def set(self, config: dict):
-    c = {**power_config.DEFAULT, **config}
+    c = {**ppa_config.DEFAULT, **config}
     if c['app'] or self.app_list:
       self.select(self.app_combo, str(c['app'] or self.app_list[0]))
     self.flatten_check.setChecked(c['flatten'] is True)
     self.period_edit.setText(str(c['period_percent']))
+    self.fanout_edit.setText(str(c['max_fanout']))
+    self.buffer_edit.setText(str(c['buffer_cell']))
     self.top_combo.setCurrentText(str(c['top'] or self.syn_top))
     self.select(self.mode_combo, str(c['build_mode']))
-    is_named = c['start'] in (power_config.APP_START, power_config.TIME_0)
-    self.start_combo.setCurrentIndex((power_config.APP_START, power_config.TIME_0).index(c['start']) if is_named else 2)
+    is_named = c['start'] in (ppa_config.APP_START, ppa_config.TIME_0)
+    self.start_combo.setCurrentIndex((ppa_config.APP_START, ppa_config.TIME_0).index(c['start']) if is_named else 2)
     self.start_edit.setText('' if is_named else str(c['start']))
-    self.end_combo.setCurrentIndex(0 if c['end'] == power_config.APP_END else 1)
-    self.end_edit.setText('' if c['end'] == power_config.APP_END else str(c['end']))
+    self.end_combo.setCurrentIndex(0 if c['end'] == ppa_config.APP_END else 1)
+    self.end_edit.setText('' if c['end'] == ppa_config.APP_END else str(c['end']))
     self.duration_edit.setText('' if c['duration_ns'] is None else str(c['duration_ns']))
     self.delay_edit.setText(str(c['start_delay_ns']))
     self.depth_edit.setText(str(c['depth']))
@@ -147,17 +151,18 @@ class PowerConfigGui(QtWidgets.QMainWindow):
     self.update_enabled()
 
   def update_title(self):
-    self.setWindowTitle(f'{self.path.name} - Power settings - {self.path.parent.name}')
+    self.setWindowTitle(f'{self.path.name} - PPA settings - {self.path.parent.name}')
 
   def set_default(self):
     self.set({'app': self.app_combo.currentText()})
 
   def get(self) -> dict:
     number = lambda edit, default: to_number(edit.text().strip()) if edit.text().strip() else default
-    start = (power_config.APP_START, power_config.TIME_0, self.start_edit.text().strip())[self.start_combo.currentIndex()]
-    end = (power_config.APP_END, self.end_edit.text().strip())[self.end_combo.currentIndex()]
+    start = (ppa_config.APP_START, ppa_config.TIME_0, self.start_edit.text().strip())[self.start_combo.currentIndex()]
+    end = (ppa_config.APP_END, self.end_edit.text().strip())[self.end_combo.currentIndex()]
     return {'app': self.app_combo.currentText(), 'flatten': self.flatten_check.isChecked(),
-            'period_percent': number(self.period_edit, 100), 'build_mode': self.mode_combo.currentText(),
+            'period_percent': number(self.period_edit, 100), 'max_fanout': number(self.fanout_edit, 16),
+            'buffer_cell': self.buffer_edit.text().strip(), 'build_mode': self.mode_combo.currentText(),
             'start': start, 'start_delay_ns': number(self.delay_edit, 0), 'end': end, 'duration_ns': number(self.duration_edit, None),
             'top': self.top_combo.currentText().strip(), 'depth': number(self.depth_edit, 1), 'min_percent': number(self.percent_edit, 0),
             'sta_command': [x for x in self.command_edit.toPlainText().splitlines() if x.strip()]}
@@ -168,8 +173,8 @@ class PowerConfigGui(QtWidgets.QMainWindow):
     if self.path.is_file():
       message = str(self.path)
       try:
-        config = power_config.load(self.path)
-        unknown = [x for x in config if x not in power_config.DEFAULT]
+        config = ppa_config.load(self.path)
+        unknown = [x for x in config if x not in ppa_config.DEFAULT]
         if unknown:
           QtWidgets.QMessageBox.warning(self, 'Unknown items', f'{" ".join(unknown)} of {self.path.name} will be lost when it is saved')
         self.set(config)
@@ -182,10 +187,10 @@ class PowerConfigGui(QtWidgets.QMainWindow):
     self.statusBar().showMessage(message)
 
   def save(self) -> bool:
-    error_list = power_config.check(self.get(), self.app_list)
+    error_list = ppa_config.check(self.get(), self.app_list)
     if not error_list:
       try:
-        power_config.save(self.path, self.get())
+        ppa_config.save(self.path, self.get())
       except OSError as error:
         error_list = [str(error)]
     if error_list:
@@ -229,7 +234,7 @@ class PowerConfigGui(QtWidgets.QMainWindow):
 
 if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument('-i', default='power_config.json', help='JSON file, which may not exist yet')
+  parser.add_argument('-i', default='ppa_config.json', help='JSON file, which may not exist yet')
   parser.add_argument('-app', nargs='*', default=[], help='applications of the platform')
   parser.add_argument('-syn_info', help='synthesis.json, for the names of the modules')
   parser.add_argument('-syn_top', default='', help='top module of the netlist')

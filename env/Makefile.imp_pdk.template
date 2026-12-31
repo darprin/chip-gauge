@@ -71,8 +71,8 @@ endif
 
 include ${RVX_DEVKIT_HOME}/makefile/compile_hdl.mh
 # buttons of "make gui"
-MAKEFILE_USER_CMD_LIST = copy_rtl syn_gate timing report power_config power analyze_power clean_power all
-GUI_CMD_PARA_LIST = clean_power:JSON all:JSON syn_gate:JSON power_config:JSON power:JSON analyze_power:JSON
+MAKEFILE_USER_CMD_LIST = copy_rtl syn_gate timing report ppa_config power analyze_power clean_power all
+GUI_CMD_PARA_LIST = clean_power:JSON all:JSON syn_gate:JSON ppa_config:JSON power:JSON analyze_power:JSON
 include ${RVX_DEVKIT_HOME}/makefile/simulate_app.mh
 RUN_APP_CMD_LIST += power power_init analyze_power analyze_power_init
 
@@ -119,11 +119,11 @@ copy_rtl:
 	@${PYTHON3_CMD} ${CHIP_GAUGE_HOME}/env/synthesize_rtl.py -op copy -pdk ${TARGET_IMP_CLASS} -pdk_dir ${PDK_DIR} -top ${SYN_TOP} -source ${SYN_SRC_LIST} -include $(INC_DIR_LIST) ${CHIP_GAUGE_HOME}/hwlib_pdk/common/rtl/include ./include -o ${SYN_DIR}
 	@make --no-print-directory testbench
 
-# the first synthesis copies by itself; JSON=<file> of "make power_config" says whether to flatten
+# the first synthesis copies by itself; JSON=<file> of "make ppa_config" says whether to flatten
 syn_gate:
 	@test -f ${RTL_DIR}/source_list.txt || make --no-print-directory copy_rtl
 	@echo "RTL: ${RTL_DIR}, copied at $$(date -r ${RTL_DIR}/source_list.txt '+%F %T')"
-	@option="$(if ${JSON},$$(${POWER_CONFIG_CMD} -op syn_option))" || exit 1; \
+	@option="$(if ${JSON},$$(${PPA_CONFIG_CMD} -op syn_option))" || exit 1; \
 	${PYTHON3_CMD} ${CHIP_GAUGE_HOME}/env/synthesize_rtl.py -op synthesize -tool ${SYN_TOOL} -yosys ${YOSYS_CMD} -cacti ${CACTI_CMD} $(if ${DC_CMD},-dc ${DC_CMD}) -pdk ${TARGET_IMP_CLASS} -pdk_dir ${PDK_DIR} -top ${SYN_TOP} -source ${RTL_DIR}/src -include ${RTL_DIR}/include -sdc ${SDC_FILE} -memory_module ${SYN_MEMORY_MODULE_LIST} -keep ${SYN_KEEP_LIST} -o ${SYN_DIR} $${option} ${SYN_OPTION}
 	@make --no-print-directory timing
 
@@ -161,19 +161,19 @@ export POWER_SDRAM_LIST ?= ${TOP_MODULE}.uSDR_L ${TOP_MODULE}.uSDR_U
 
 # JSON file that says what to measure and how, e.g. make power JSON=boot.json; it may be left out if there is only one
 JSON ?=
-POWER_CONFIG_CMD = ${PYTHON3_CMD} ${CHIP_GAUGE_HOME}/env/power_config.py $(if ${JSON},-i ${JSON}) -app ${APP_LIST} -syn_top ${SYN_TOP} -syn_dir ${SYN_DIR} -power_dir ${POWER_DIR}
+PPA_CONFIG_CMD = ${PYTHON3_CMD} ${CHIP_GAUGE_HOME}/env/ppa_config.py $(if ${JSON},-i ${JSON}) -app ${APP_LIST} -syn_top ${SYN_TOP} -syn_dir ${SYN_DIR} -power_dir ${POWER_DIR}
 
-power_config:
-	@${PYTHON3_CMD} ${CHIP_GAUGE_HOME}/env/run_power_config_gui.py $(if ${JSON},-i ${JSON}) -app ${APP_LIST} -syn_info ${SYN_DIR}/synthesis.json -syn_top ${SYN_TOP} -util ${RVX_DEVKIT_HOME}/util --detach
+ppa_config:
+	@${PYTHON3_CMD} ${CHIP_GAUGE_HOME}/env/run_ppa_config_gui.py $(if ${JSON},-i ${JSON}) -app ${APP_LIST} -syn_info ${SYN_DIR}/synthesis.json -syn_top ${SYN_TOP} -util ${RVX_DEVKIT_HOME}/util --detach
 
 power analyze_power clean_power:
-	@${POWER_CONFIG_CMD} -op $@
+	@${PPA_CONFIG_CMD} -op $@
 
 # from the synthesis to the power report, without the old result (power includes analyze_power); the RTL copy is not renewed, see copy_rtl
 ALL_JSON = $(or ${JSON},$(if $(filter 1,$(words $(wildcard *.json))),$(wildcard *.json)))
 
 all:
-	@${POWER_CONFIG_CMD} -op syn_option > /dev/null
+	@${PPA_CONFIG_CMD} -op syn_option > /dev/null
 	@make --no-print-directory clean_power JSON=${ALL_JSON}
 	@make --no-print-directory syn_gate JSON=${ALL_JSON}
 	@make --no-print-directory power JSON=${ALL_JSON}
@@ -201,4 +201,4 @@ $(addsuffix .power_init, ${APP_LIST}):%.power_init:
 $(addsuffix .analyze_power_init, ${APP_LIST}):%.analyze_power_init:
 	@make --no-print-directory $(*).analyze_power POWER_NAME=app.$(*).init
 
-.PHONY: all clean_power ${APP_LIST} install_pdk check_netlist check_testbench testbench copy_rtl syn_gate timing report power_config power analyze_power
+.PHONY: all clean_power ${APP_LIST} install_pdk check_netlist check_testbench testbench copy_rtl syn_gate timing report ppa_config power analyze_power

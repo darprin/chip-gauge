@@ -10,16 +10,25 @@ Operations (-op)
   copy       : the RTL files that <top> needs -> <output>/rtl/src and include, and source_list.txt (where they are from)
   synthesize : RTL -> <output>/<top>.v (netlist), cells.v and memory.v (simulation models),
                memory.lib, memory.json (for CACTI), area.rpt, synthesis.json (how it was synthesized, and where each module is in the netlist),
-               memory.rpt (the memories, and their area by CACTI -cacti <cacti>, added to that of the logic)
+               memory.rpt (the memories, and their area by CACTI -cacti <cacti>, added to that of the logic),
+               fanout.rpt (the nets that got a tree of buffers, see below)
   report     : print the summary of the last synthesis
 
 A memory cell (-memory_module) is not synthesized: it becomes an ideal macro, see generate_memory_model.py. Its area is
 added in memory.rpt, and its power by analyze_power.py, both with CACTI, see memory_power.py. A memory below 64 bytes is no macro: it is synthesized into
 flip-flops, as a register file would be.
+
+Neither Yosys nor ABC buffers a net of a large fanout: ABC sees a net into flip-flops as one output, so a reset may drive
+thousands of them from a single gate. After the mapping, a net of more than -max_fanout inputs (default 16, 0: none)
+gets a balanced tree of buffers, in each module, so that no net drives more; clock nets and tie cells are left as they
+are (the clocks are ideal). The buffer is -buffer_cell, or else the smallest buffer of the PDK that may drive
+-max_fanout inputs of the typical capacitance of its cells.
 """
 
 import argparse
+import fnmatch
 import json
+import math
 import os
 import re
 import shutil
@@ -29,7 +38,7 @@ from pathlib import Path
 
 from generate_cell_model import generate_cell_model
 from generate_memory_model import generate_liberty, generate_verilog, memory_cell_name, parse_parameter
-from liberty_util import remove_group
+from liberty_util import read_liberty, remove_group
 import memory_power
 from pdk_config import PdkConfig
 
@@ -251,6 +260,7 @@ def synthesize_by_yosys(args, pdk: PdkConfig, output_dir: Path):
 
 # for both tools: the netlist of mapped.json -> <top>.v, area.rpt, the models of the cells and memories
 def write_result(args, pdk: PdkConfig, output_dir: Path, json_file: Path, memory_dict: dict, module_list: list):
+  buffer_fanout(args, pdk, output_dir, json_file, memory_dict)
   finish_netlist(args, output_dir, json_file, memory_dict, module_list)
 
   script = [f'read_liberty -overwrite -lib {x}' for x in pdk.liberty_list + [output_dir / 'memory.lib']]
@@ -429,6 +439,8 @@ def synthesize_by_dc(args, pdk: PdkConfig, output_dir: Path):
 # black boxes of different sizes share one module definition in yosys: give each size its own
 # a memory below MIN_MACRO_BYTES is no macro: its RTL is synthesized, into flip-flops (args.register_memory_dict)
 MIN_MACRO_BYTES = 64
+# rounds of buffering at most, see buffer_fanout
+MAX_FANOUT_ROUND = 16
 
 
 def split_memory(args, json_file: Path, source, output_dir: Path) -> dict:
@@ -546,6 +558,230 @@ def remove_escaped_name(module: dict):
     module[key] = result
 
 
+# (area, the buffer, its input and output pin) of every buffer of the PDK that may be used, and the median capacitance of an input
+def find_buffer(pdk: PdkConfig, cell_dict: dict):
+  buffer_list = []
+  capacitance_list = []
+  for name, cell in cell_dict.items():
+    if cell.attr.get('dont_use') == 'true' or any(fnmatch.fnmatchcase(name, x) for x in pdk.dont_use):
+      continue
+    input_list = [x for x in cell.groups('pin') if x.attr.get('direction') == 'input']
+    output_list = [x for x in cell.groups('pin') if x.attr.get('direction') == 'output']
+    capacitance_list += [float(x.attr['capacitance']) for x in input_list if 'capacitance' in x.attr]
+    if len(input_list) == 1 and len(output_list) == 1 and not any(cell.group(x) for x in ('ff', 'latch', 'statetable')) \
+       and output_list[0].attr.get('function', '').strip('() ') == input_list[0].arg_list[0]:
+      buffer_list.append({'name': name, 'area': float(cell.attr.get('area', 0)), 'max_capacitance': float(output_list[0].attr.get('max_capacitance', 0)),
+                          'input': input_list[0].arg_list[0], 'output': output_list[0].arg_list[0]})
+  capacitance_list.sort()
+  return buffer_list, capacitance_list[len(capacitance_list) // 2] if capacitance_list else 0
+
+
+def choose_buffer(args, pdk: PdkConfig, cell_dict: dict) -> dict:
+  buffer_list, capacitance = find_buffer(pdk, cell_dict)
+  if args.buffer_cell:
+    result = [x for x in buffer_list if x['name'] == args.buffer_cell]
+    assert result, f'-buffer_cell {args.buffer_cell} is NOT a buffer of {pdk.name} that may be used: {" ".join(sorted(x["name"] for x in buffer_list))}'
+    return result[0]
+  assert buffer_list, f'{pdk.name} has no buffer that may be used: give -buffer_cell'
+  # clock buffers last: they are for the clock tree
+  key = lambda x: ('CLK' in x['name'].upper(), x['area'], x['name'])
+  able_list = [x for x in buffer_list if x['max_capacitance'] >= args.max_fanout * capacitance]
+  return min(able_list, key=key) if able_list else max(buffer_list, key=lambda x: x['max_capacitance'])
+
+
+# module -> its input ports that reach a clock pin: of a flip-flop, a clock gate, a memory, or such a port below it
+def clock_port_dict(module_dict: dict, clock_pin_dict: dict) -> dict:
+  result = {}
+
+  def visit(name: str) -> set:
+    if name in clock_pin_dict:
+      return clock_pin_dict[name]
+    if name not in result:
+      module = module_dict.get(name)
+      if module is None or 'blackbox' in module['attributes'] or 'liberty_cell' in module['attributes']:
+        return set()
+      result[name] = set()
+      clock_bit = set()
+      for cell in module['cells'].values():
+        for port in visit(cell['type']):
+          clock_bit.update(x for x in cell['connections'].get(port, []) if isinstance(x, int))
+      result[name] = {k for k, v in module['ports'].items() if v['direction'] == 'input' and clock_bit & set(v['bits'])}
+    return result[name]
+
+  for name in module_dict:
+    visit(name)
+  return result
+
+
+# a net of more than -max_fanout inputs -> a balanced tree of buffers, in each module; fanout.rpt says which
+def buffer_fanout(args, pdk: PdkConfig, output_dir: Path, json_file: Path, memory_dict: dict):
+  report_file = output_dir / 'fanout.rpt'
+  if not args.max_fanout:
+    report_file.write_text('no buffers: -max_fanout 0\n')
+    return
+  cell_dict = {x.arg_list[0]: x for path in pdk.liberty_list for x in read_liberty(path).groups('cell')}
+  buffer = choose_buffer(args, pdk, cell_dict)
+  clock_pin_dict = {k: {x.arg_list[0] for x in v.groups('pin') if x.attr.get('clock') == 'true'} for k, v in cell_dict.items()}
+  clock_pin_dict.update({k: {'clk'} for k in memory_dict})
+  tie_set = {pdk.tie_high[0], pdk.tie_low[0]}
+  design = json.loads(json_file.read_text())
+  module_dict = design['modules']
+  clock_port = clock_port_dict(module_dict, clock_pin_dict)
+  next_bit = 1 + max([x for m in module_dict.values() for v in m['netnames'].values() for x in v['bits'] if isinstance(x, int)] + [1])
+  num_buffer = 0
+  net_list = []
+
+  def add_buffer(module: dict, bit: int, sink_list: list) -> tuple:
+    nonlocal next_bit, num_buffer
+    name = f'$fanout${num_buffer}'
+    module['cells'][name] = {'hide_name': 1, 'type': buffer['name'], 'parameters': {}, 'attributes': {},
+                             'port_directions': {buffer['input']: 'input', buffer['output']: 'output'},
+                             'connections': {buffer['input']: [bit], buffer['output']: [next_bit]}}
+    module['netnames'][f'$fanout_net${num_buffer}'] = {'hide_name': 1, 'bits': [next_bit], 'attributes': {}}
+    for cell_name, port, index, _ in sink_list:
+      if cell_name is None:
+        # an output port: it and its net name move behind the buffer
+        module['ports'][port]['bits'][index] = next_bit
+        if port in module['netnames'] and module['netnames'][port]['bits'][index] == bit:
+          module['netnames'][port]['bits'][index] = next_bit
+      else:
+        module['cells'][cell_name]['connections'][port][index] = next_bit
+    next_bit += 1
+    num_buffer += 1
+    return (name, buffer['input'], 0, 1)
+
+  # the modules below first: an input port weighs as many loads as it drives inside (a net is checked as if flattened)
+  order = []
+
+  def visit(name: str):
+    if name in clock_port and name not in order:
+      for cell in module_dict[name]['cells'].values():
+        visit(cell['type'])
+      order.append(name)
+
+  for name in module_dict:
+    visit(name)
+  # sinks (cell or None for an output port, port, index, weight) -> the sinks of the net after a balanced tree
+  def build_tree(module: dict, bit: int, level: list, limit: int) -> list:
+    while sum(x[3] for x in level) > limit and len(level) > 1:
+      total = sum(x[3] for x in level)
+      target = math.ceil(total / math.ceil(total / args.max_fanout))
+      group_list = [[]]
+      for sink in level:
+        if group_list[-1] and sum(x[3] for x in group_list[-1]) + sink[3] > target:
+          group_list.append([])
+        group_list[-1].append(sink)
+      new_level = []
+      for group in group_list:
+        if len(group) == 1 and group[0][3] == 1:
+          new_level.append(group[0])
+        else:
+          new_level.append(add_buffer(module, bit, group))
+      if len(new_level) == len(level):
+        break
+      level = new_level
+    return level
+
+  # again until no buffer is added: a buffer of one round may drive too many with what the next round knows
+  external_dict = {}
+  num_leaving = 0
+  for iteration in range(MAX_FANOUT_ROUND):
+    num_before = num_buffer
+    # from the bottom up: an input port weighs as many loads as it drives inside, an output port what it drove in the parent
+    port_weight = {}
+    load_dict = {}  # module -> bit -> its loads in the module, after the buffers
+    skip_dict = {}  # module -> bits of a clock or of a tie cell
+    for module_name in order:
+      module = module_dict[module_name]
+      external = external_dict.get(module_name, {})
+      sink_dict = {}
+      clock_bit = set()
+      driver_dict = {}
+      port_load = {}
+      for port, value in module['ports'].items():
+        for index, bit in enumerate(value['bits']):
+          if value['direction'] != 'input' and isinstance(bit, int):
+            port_load[bit] = port_load.get(bit, 0) + external.get((port, index), 1)
+      for cell_name, cell in module['cells'].items():
+        direction_dict = cell.get('port_directions') or {k: v['direction'] for k, v in module_dict.get(cell['type'], {}).get('ports', {}).items()}
+        clock_set = clock_pin_dict.get(cell['type']) or clock_port.get(cell['type'], set())
+        weight_dict = port_weight.get(cell['type'], {})
+        for port, bit_list in cell['connections'].items():
+          for index, bit in enumerate(bit_list):
+            if not isinstance(bit, int):
+              continue
+            if direction_dict.get(port) == 'input':
+              weight = weight_dict.get((port, index), 1)
+              if weight:
+                sink_dict.setdefault(bit, []).append((cell_name, port, index, weight))
+              if port in clock_set:
+                clock_bit.add(bit)
+            else:
+              driver_dict[bit] = cell['type']
+      skip_dict[module_name] = clock_bit | {k for k, v in driver_dict.items() if v in tie_set}
+      load_dict[module_name] = dict(sink_dict)
+      if iteration == 0:
+        name_dict = {}
+        for name, net in module['netnames'].items():
+          for index, bit in enumerate(net['bits']):
+            if isinstance(bit, int) and (bit not in name_dict or name_dict[bit][0] > net.get('hide_name', 0)):
+              name_dict[bit] = (net.get('hide_name', 0), name if len(net['bits']) == 1 else f'{name}[{index}]')
+      final_weight = {}
+      for bit, sink_list in sink_dict.items():
+        fanout = sum(x[3] for x in sink_list) + port_load.get(bit, 0)
+        final_weight[bit] = fanout
+        if fanout <= args.max_fanout or bit in skip_dict[module_name]:
+          continue
+        # the loads of the ports stay on the net here: see below
+        level = build_tree(module, bit, sink_list, max(args.max_fanout - port_load.get(bit, 0), 1))
+        final_weight[bit] = sum(x[3] for x in level) + port_load.get(bit, 0)
+        load_dict[module_name][bit] = level
+        if iteration == 0:
+          net_list.append((fanout, module_name, name_dict.get(bit, (0, str(bit)))[1]))
+      port_weight[module_name] = {(k, i): final_weight.get(b, port_load.get(b, 0)) for k, v in module['ports'].items()
+                                  if v['direction'] == 'input' for i, b in enumerate(v['bits']) if isinstance(b, int)}
+    # from the top down: a net that leaves its module through output ports drives the loads of the parent too (an output
+    # port weighs what it drives there); if they are too many, the loads in the module and the ports go behind buffers together
+    external_dict = {}
+    for module_name in reversed(order):
+      module = module_dict[module_name]
+      external = external_dict.get(module_name, {})
+      port_item_dict = {}
+      for port, value in module['ports'].items():
+        if value['direction'] == 'output':
+          for index, bit in enumerate(value['bits']):
+            if isinstance(bit, int):
+              port_item_dict.setdefault(bit, []).append((None, port, index, external.get((port, index), 1)))
+      for bit, port_item_list in port_item_dict.items():
+        level = load_dict[module_name].get(bit, [])
+        if bit not in skip_dict[module_name] and sum(x[3] for x in level + port_item_list) > args.max_fanout:
+          before = num_buffer
+          load_dict[module_name][bit] = build_tree(module, bit, level + port_item_list, args.max_fanout)
+          num_leaving += num_buffer - before
+      for cell in module['cells'].values():
+        if cell['type'] not in clock_port:
+          continue
+        child = module_dict[cell['type']]
+        child_external = external_dict.setdefault(cell['type'], {})
+        for port, bit_list in cell['connections'].items():
+          if child['ports'].get(port, {}).get('direction') != 'output':
+            continue
+          for index, bit in enumerate(bit_list):
+            if isinstance(bit, int):
+              level = load_dict[module_name].get(bit, [])
+              weight = sum(x[3] for x in level) + sum(x[3] for x in port_item_dict.get(bit, []) if x not in level)
+              child_external[(port, index)] = max(child_external.get((port, index), 0), weight)
+    if num_buffer == num_before:
+      break
+  json_file.write_text(json.dumps(design))
+  net_list.sort(key=lambda x: -x[0])
+  report = [f'nets of more than {args.max_fanout} inputs (clocks and tie cells aside): {len(net_list)}, buffered by {num_buffer} {buffer["name"]}'
+            f' ({num_leaving} of them for nets that leave their module; {iteration + 1} rounds)',
+            '', f'{"fanout":>8}  net (module)'] + [f'{x[0]:>8}  {x[2]}  ({x[1]})' for x in net_list]
+  report_file.write_text('\n'.join(report) + '\n')
+  args.buffer_info = {'max_fanout': args.max_fanout, 'buffer_cell': buffer['name'], 'num_buffer': num_buffer}
+
+
 # give each module a name of its own:
 # the RTL modules outside the netlist are simulated together with it
 def finish_netlist(args, output_dir: Path, json_file: Path, memory_dict: dict, module_list: list):
@@ -602,7 +838,7 @@ def finish_netlist(args, output_dir: Path, json_file: Path, memory_dict: dict, m
   design['modules'] = {name_dict[k]: v for k, v in module_dict.items() if not is_library(v)}
   (output_dir / 'renamed.json').write_text(json.dumps(design))
   instance_dict = find_instance(args.top, design['modules'], {name_dict[k]: rtl_module_name(k) for k in module_dict})
-  info = {'flatten': args.flatten, 'period_percent': args.period_percent, 'keep_module': args.keep_module or [], 'module': module_list, 'instance': instance_dict}
+  info = {'flatten': args.flatten, 'period_percent': args.period_percent, 'max_fanout': args.max_fanout, **getattr(args, 'buffer_info', {}), 'keep_module': args.keep_module or [], 'module': module_list, 'instance': instance_dict}
   (output_dir / 'synthesis.json').write_text(json.dumps(info, indent=1) + '\n')
 
 
@@ -611,6 +847,9 @@ def report(args, output_dir: Path):
   print(text[text.rfind('=== design hierarchy ==='):].rstrip())
   print()
   print((output_dir / 'memory.rpt').read_text().rstrip())
+  fanout_file = output_dir / 'fanout.rpt'
+  if fanout_file.is_file():
+    print(f'\n{fanout_file.read_text().splitlines()[0]}: see {fanout_file}')
   print(f'\nnetlist: {output_dir / args.top}.v')
 
 
@@ -631,10 +870,14 @@ if __name__ == '__main__':
   parser.add_argument('-memory_module', nargs='*', help='module to be kept as a memory macro')
   parser.add_argument('-keep', nargs='*', help='net that must survive the optimization, with the block that has it')
   parser.add_argument('-keep_module', nargs='*', help='module that --flatten leaves, to measure its power')
+  parser.add_argument('-max_fanout', type=int, default=16, help='largest fanout of a net: more gets a tree of buffers (default: 16, 0: none)')
+  parser.add_argument('-buffer_cell', help='buffer of the trees (default: the smallest of the PDK that drives -max_fanout inputs)')
   parser.add_argument('-period_percent', type=float, default=100, help='clock period to synthesize for, in %% of the real one (default: 100)')
   parser.add_argument('-output', '-o', required=True, help='output directory')
   parser.add_argument('--flatten', action='store_true', help='flatten the hierarchy: better result, but no power per module except -keep_module')
   args = parser.parse_args()
+  if args.max_fanout < 0 or args.max_fanout == 1:
+    parser.error(f'-max_fanout must be 0 (none) or at least 2: {args.max_fanout}')
   if not 0 < args.period_percent <= 100:
     parser.error(f'-period_percent must be above 0 and at most 100: {args.period_percent}')
 

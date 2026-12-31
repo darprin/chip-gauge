@@ -1,6 +1,7 @@
-"""Measure power as a JSON file of an imp directory says: which application, over which period, and how to report it.
+"""Synthesize and measure power as a JSON file of an imp directory says: how to synthesize, which application, over
+which period, and how to report it.
 
-"make power_config" writes such files with a GUI, and "make power JSON=<file>" measures with one of them.
+"make ppa_config" writes such files with a GUI, and "make power JSON=<file>" measures with one of them.
 An item that is missing has its default.
 A POWER_* variable or BUILD_MODE given to make (make power JSON=<file> POWER_DEPTH=3) comes first.
 
@@ -29,6 +30,8 @@ DEFAULT = {
   'app': '',
   'flatten': False,         # make syn_gate: without the hierarchy, except of the module of "top"
   'period_percent': 100,    # make syn_gate: clock period to synthesize for, in % of the real one
+  'max_fanout': 16,         # make syn_gate: a net of more inputs gets a tree of buffers; 0: none
+  'buffer_cell': '',        # make syn_gate: buffer of the trees; empty: the smallest of the PDK that drives max_fanout inputs
   'build_mode': 'release',
   'start': APP_START,       # app_start, time_0 (including the reset), or a signal that becomes 1
   'start_delay_ns': 0,
@@ -64,6 +67,8 @@ def check(config: dict, app_list: list = None) -> list:
     need(c['app'] in app_list, 'app', f'an application of the platform ({" ".join(app_list)})')
   need(isinstance(c['flatten'], bool), 'flatten', 'true or false')
   need(is_number(c['period_percent']) and 0 < c['period_percent'] <= 100, 'period_percent', 'a percentage above 0')
+  need(isinstance(c['max_fanout'], int) and not isinstance(c['max_fanout'], bool) and (c['max_fanout'] == 0 or c['max_fanout'] >= 2), 'max_fanout', '0 (no buffers) or a number of at least 2')
+  need(isinstance(c['buffer_cell'], str) and re.fullmatch(r'[\w$]*', c['buffer_cell']), 'buffer_cell', 'the name of a cell, or empty')
   need(isinstance(c['top'], str) and re.fullmatch(r'\w*', c['top']), 'top', 'the name of an RTL module')
   need(c['build_mode'] in BUILD_MODE_LIST, 'build_mode', ' or '.join(BUILD_MODE_LIST))
   need(c['start'] in (APP_START, TIME_0) or is_signal(c['start']), 'start', f'{APP_START}, {TIME_0} or a signal, e.g. TOP.i_dut.start')
@@ -108,7 +113,7 @@ def user_variable_set() -> set:
 # the only one of the directory if none is given
 def find_config_file(name: str) -> Path:
   file_list = sorted(Path('.').glob('*.json'))
-  hint = f'JSON files here: {" ".join(x.name for x in file_list)}' if file_list else 'write one with "make power_config"'
+  hint = f'JSON files here: {" ".join(x.name for x in file_list)}' if file_list else 'write one with "make ppa_config"'
   if not name:
     if len(file_list) != 1:
       sys.exit(f'[FAIL] JSON=<file> is required ({hint})')
@@ -130,6 +135,11 @@ def check_netlist(args, config: dict, config_file: Path):
   used_percent = info.get('period_percent', 100)
   if used_percent != config['period_percent']:
     sys.exit(f'[FAIL] the netlist was synthesized for {used_percent:g}% of the clock period, not {config["period_percent"]:g}% as in {config_file}: {hint}')
+  used_fanout = info.get('max_fanout', 0)
+  if used_fanout != config['max_fanout']:
+    sys.exit(f'[FAIL] the netlist was synthesized with max_fanout {used_fanout}, not {config["max_fanout"]} as in {config_file}: {hint}')
+  if config['buffer_cell'] and config['max_fanout'] and info.get('buffer_cell') != config['buffer_cell']:
+    sys.exit(f'[FAIL] the buffers of the netlist are {info.get("buffer_cell")}, not {config["buffer_cell"]} as in {config_file}: {hint}')
   if config['top'] and config['top'] != args.syn_top and config['top'] not in info['instance']:
     # the names are lost if everything was flattened
     if info['flatten'] or config['top'] in info['module']:
@@ -162,7 +172,9 @@ def run(args) -> int:
     sys.exit('\n'.join(f'[FAIL] {config_file}: {x}' for x in error_list))
   config = {**DEFAULT, **config}
   if args.op == 'syn_option':
-    option_list = [f'-period_percent {config["period_percent"]}']
+    option_list = [f'-period_percent {config["period_percent"]}', f'-max_fanout {config["max_fanout"]}']
+    if config['buffer_cell']:
+      option_list.append(f'-buffer_cell {config["buffer_cell"]}')
     if config['flatten']:
       option_list.append('--flatten')
       if config['top'] not in ('', args.syn_top):

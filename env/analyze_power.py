@@ -60,7 +60,7 @@ def load_design(args, pdk: PdkConfig, output_dir: Path) -> list:
   return script
 
 
-# recovery and removal of asynchronous resets are listed apart: a reset net is buffered by the layout, not by synthesis
+# recovery and removal of asynchronous resets are listed apart: a reset net gets only a tree of buffers by -max_fanout here, it is sized by the layout
 TIMING_PROC = '''
 proc worst_slack { group } {
   set path_list [find_timing_paths -path_delay max -path_group $group]
@@ -110,7 +110,7 @@ def analyze_timing(args, pdk: PdkConfig, output_dir: Path):
     print(f'{name}: period {float(period):.3f} ns, worst setup slack {float(slack):.3f} ns')
   recovery = re.search(r'^RECOVERY (\S+)', text, re.M).group(1)
   if recovery != 'none':
-    print(f'asynchronous reset: worst recovery slack {float(recovery):.3f} ns (NOT judged: reset nets are not buffered before layout)')
+    print(f'asynchronous reset: worst recovery slack {float(recovery):.3f} ns (NOT judged: reset trees are sized only by the layout)')
   print(f'Timing: {"Success" if is_success else "FAIL"} (setup only, ideal clocks, without wires)\nreport: {report}')
 
 
