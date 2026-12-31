@@ -231,7 +231,7 @@ $(addsuffix .install_pdk, ${PDK_AVAILABLE_LIST}):%.install_pdk:
 ## private PDKs ##
 # pdk_copy.py: under an NDA, so the files of <pdk_info> in imp_class/<name>/*.xml are searched in PDK_SOURCE_DIR and copied
 
-PDK_COPY_AVAILABLE_LIST=$(sort $(patsubst ${CHIP_GAUGE_HOME}/imp_class/%/,%,$(dir $(shell grep -l "<pdk_info>" $$(grep -L "<access>public</access>" ${CHIP_GAUGE_HOME}/imp_class/*/*.xml)))))
+PDK_COPY_AVAILABLE_LIST=$(sort $(patsubst ${CHIP_GAUGE_HOME}/imp_class/%/,%,$(dir $(shell grep -l "<pdk_info>" $$(grep -L "<access>public</access>" ${CHIP_GAUGE_HOME}/imp_class/*/*.xml) /dev/null))))
 PDK_COPY_LIST?=${PDK_COPY_AVAILABLE_LIST}
 
 # e.g. make copy_pdk PDK_SOURCE_DIR=<dir that has the original PDKs>
